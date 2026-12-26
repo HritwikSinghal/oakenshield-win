@@ -91,10 +91,13 @@ the exe prints secrets when it runs. Therefore:
   references were scrubbed and that history rewritten once already
   (2026-12-27).
 - The main repo treats the program as a black box: its role files carry
-  no debug info, no pointers to this repo, no program internals -- done
-  is "the program exited 0", a failure is named by its exit code. Its
-  origin pushes to a private Forgejo AND a GitHub mirror at once, so
-  anything committed there lands on both.
+  no debug info, no pointers to this repo, no program internals, and no
+  activation or tool vocabulary at all -- neutral terms only (the
+  program, leg 1 / leg 2, the script; that is why the code map in its
+  status template reads the way it does). Done is "the program exited
+  0"; a failure is named by its exit code. Its origin pushes to a
+  private Forgejo AND a GitHub mirror at once, so anything committed
+  there lands on both.
 - Reading `customizations.c` is allowed only when the user explicitly
   asks for a change to the program in that session. Never open it
   proactively. When editing, change and show only the lines that must
