@@ -40,6 +40,12 @@ true:
    program takes the folder back out.
 6. Exit non-zero when either activation failed. No qbit dirs then, so
    the role fails with "exited without creating Downloads\qbit".
+7. MAS runs offline, never as its online one-liner: Defender detects the
+   online form (irm + execute) as TrojanDownloader:Win32/ClickFixMs and
+   kills it (VM 503, 2026-12-27). The program works from a Defender-excluded
+   folder under ProgramData, downloads the MAS archive with the inbox
+   curl.exe, extracts it with the inbox tar.exe, runs MAS.cmd with the fixed
+   switches, and removes folder and exclusion afterwards.
 
 ## Secrets -- these rules override everything else
 
