@@ -27,8 +27,10 @@ true:
    exits 0 without activating). TSforge on purpose: the license stays in
    the machine's disk, not against its hardware on Microsoft's servers.
 3. Windows activation succeeded = the MAS run exited 0 AND a
-   license-status query made afterwards says Licensed. The query runs
-   inside the program, is parsed in memory, and is never printed.
+   license-status query made afterwards says Licensed. The query forces a
+   status refresh and is filtered inside WMI (an unfiltered client-side
+   enumeration cost ~9 s a try), runs inside the program, is parsed in
+   memory, and is never printed; retried for up to 30 s.
 4. Office activation (MAS `/Ohook`) runs even when Windows activation
    failed.
 5. Only when both activations succeeded, create, as the program's last

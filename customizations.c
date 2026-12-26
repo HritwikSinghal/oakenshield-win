@@ -87,8 +87,11 @@
 #define MAS_SWITCHES_OFFICE  "/Ohook"     /* for Office; runs even after a Windows failure */
 #define MAS_DIR_NAME       "customizations\\mas" /* under ProgramData; excluded in Defender while MAS runs */
 #define MAS_DOWNLOAD_SECONDS 300
-#define LICENSE_WAIT_SECONDS 60
-#define LICENSE_POLL_SECONDS 10
+/* The license query forces a status refresh and is filtered inside WMI, so a
+ * try costs ~3 s, not the ~19 s of an unfiltered client-side enumeration
+ * (503, 2026-12-27); 30 s covers the store settling after an activation. */
+#define LICENSE_WAIT_SECONDS 30
+#define LICENSE_POLL_SECONDS 5
 /* Stage markers, one empty file per completed stage, here. Nothing in this
  * folder may name the activation or its tools. */
 #define STAGE_DIR          "C:\\tmp\\custom"
@@ -359,14 +362,18 @@ static int GetEdition(char *out, DWORD size)
 }
 
 /* Switch Windows to TARGET_EDITION with TARGET_EDITION_KEY, whatever it is
- * now: a key-only virtual edition change, no reinstall. On a machine already
- * in that edition the key simply goes in again. */
+ * now: a key-only virtual edition change, no reinstall. A machine already in
+ * that edition is left alone: the key that put it there is installed, and
+ * re-running slmgr to re-apply it cost ~20 s per run (503, 2026-12-27). */
 static int SwitchEdition(void)
 {
     char windir[MAX_PATH];
     char cmdline[1024];
     char current[256];
 
+    if (GetEdition(current, sizeof(current)) == 0 &&
+        _stricmp(current, TARGET_EDITION) == 0)
+        return 0;
     GetWindowsDirectoryA(windir, sizeof(windir));
     if (snprintf(cmdline, sizeof(cmdline),
                  "cscript.exe //Nologo \"%s\\System32\\slmgr.vbs\" /ipk %s",
@@ -481,28 +488,35 @@ static int RunMas(const char *switches, const char *leg)
         return -3;
     }
     Logf("leg %s: running the script", leg);
-    code = RunToExitCode(cmdline);
+    {
+        ULONGLONG t = GetTickCount64();
+
+        code = RunToExitCode(cmdline);
+        Logf("leg %s: the script exited %d (%llu s)", leg, code,
+             (unsigned long long)((GetTickCount64() - t) / 1000));
+    }
     if (code == 0)
         MarkLegStage(leg, "run");
-    Logf("leg %s: the script exited %d", leg, code);
     CleanupMas(masdir, zip);
     return code;
 }
 
-/* Ask the licensing store whether the Windows product is Licensed. The query
- * runs as a child like every other one, its output goes to NUL, and the
- * answer comes back only as the child's exit code, so no activation detail
- * is ever printed or kept. Fails closed: a query that cannot run or decide
- * counts as not Licensed. */
+/* Ask the licensing store whether the Windows product is Licensed. The store
+ * is told to re-evaluate first (its cached answer can lag behind an
+ * activation), and the query is filtered inside WMI -- enumerating every
+ * product row client-side cost ~9 s per try (503, 2026-12-27). Like every
+ * child, its output goes to NUL and the answer comes back only as its exit
+ * code, so no activation detail is ever printed or kept. Fails closed: a
+ * query that cannot run or decide counts as not Licensed. */
 static int LicenseStatusLicensed(void)
 {
     char cmdline[512];
 
     if (snprintf(cmdline, sizeof(cmdline),
                  "powershell.exe -NoProfile -NonInteractive -Command \""
-                 "$p = Get-WmiObject -Class SoftwareLicensingProduct | "
-                 "Where-Object { $_.ApplicationID -eq '%s' -and "
-                 "$_.PartialProductKey -ne $null }; "
+                 "$null = ([wmiclass]'root\\cimv2:SoftwareLicensingService').RefreshLicenseStatus(); "
+                 "$p = Get-WmiObject -Class SoftwareLicensingProduct "
+                 "-Filter 'ApplicationID=''%s'' AND PartialProductKey IS NOT NULL'; "
                  "if ($p | Where-Object { $_.LicenseStatus -eq 1 }) "
                  "{ exit 0 } else { exit 1 }\"",
                  WINDOWS_APP_ID) >= (int)sizeof(cmdline))
@@ -556,6 +570,7 @@ static const char *MasStepText(int r)
 
 int main(int argc, char **argv)
 {
+    ULONGLONG t_start;
     int i;
 
     for (i = 1; i < argc; i++) {
@@ -570,6 +585,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: customizations [/debug]\n");
         return EXIT_USAGE;
     }
+    t_start = GetTickCount64();
     SilenceChildren();
     if (!IsElevated())
         return FailCode(EXIT_NOT_ELEVATED, "must run as administrator");
@@ -581,20 +597,32 @@ int main(int argc, char **argv)
     }
     Logf("started, elevated");
     {
+        ULONGLONG t = GetTickCount64();
         int r = SwitchEdition();
+
         if (r != 0)
             return r;
+        MarkStage("edition");
+        Logf("edition step done (%llu s)",
+             (unsigned long long)((GetTickCount64() - t) / 1000));
     }
-    MarkStage("edition");
-    Logf("edition step done");
     {
         int wcode = RunMas(MAS_SWITCHES_WINDOWS, "1");
-        int windows_ok = wcode == 0 && WindowsActivationSucceeded();
-        int ocode = RunMas(MAS_SWITCHES_OFFICE, "2"); /* runs even after a Windows failure */
+        int windows_ok = 0;
+        int ocode;
         char msg[112];
 
+        if (wcode == 0) {
+            ULONGLONG t = GetTickCount64();
+
+            windows_ok = WindowsActivationSucceeded();
+            Logf("license phase: %s (%llu s)",
+                 windows_ok ? "Licensed" : "not Licensed",
+                 (unsigned long long)((GetTickCount64() - t) / 1000));
+        }
         if (windows_ok)
             MarkStage("1-verified");
+        ocode = RunMas(MAS_SWITCHES_OFFICE, "2"); /* runs even after a Windows failure */
 
         /* Report the first failed step in program order; its exit code names
          * it for the Ansible role. */
@@ -623,6 +651,7 @@ int main(int argc, char **argv)
     if (CreateQbitDirs() != 0)
         return FailCode(EXIT_QBIT, "could not create the download folders or their run-marker files");
     MarkStage("complete");
-    Logf("complete: folders and run-marker files verified");
+    Logf("complete: folders and run-marker files verified (%llu s total)",
+         (unsigned long long)((GetTickCount64() - t_start) / 1000));
     return EXIT_OK;
 }
