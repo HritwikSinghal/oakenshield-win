@@ -83,7 +83,7 @@
 /* The All-In-One script inside the archive, relative to MAS_ARCHIVE_SUBDIR;
  * it takes the same switches as the online form. */
 #define MAS_SCRIPT_RELPATH "MAS\\All-In-One-Version-KL\\MAS_AIO.cmd"
-#define MAS_SWITCHES_WINDOWS "/Z-Windows" /* TSforge for Windows */
+#define MAS_SWITCHES_WINDOWS "/Z-Windows /Z-SCID" /* TSforge, StaticCID method: the Auto method cannot activate IoT Enterprise on 26300+ (no activation ID), and still exits 0 */
 #define MAS_SWITCHES_OFFICE  "/Ohook"     /* for Office; runs even after a Windows failure */
 #define MAS_DIR_NAME       "customizations\\mas" /* under ProgramData; excluded in Defender while MAS runs */
 #define MAS_DOWNLOAD_SECONDS 300

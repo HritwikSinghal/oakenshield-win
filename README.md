@@ -32,9 +32,11 @@ Copy `customizations.exe` to the machine, open an elevated PowerShell there:
     .\customizations.exe
 
 Order: elevation check; edition switch to IoT Enterprise; Windows activation
-(MAS `/Z-Windows`; success = exit 0 and the license status says Licensed
-afterwards, checked inside the program); Office activation (MAS `/Ohook`, run
-even when the Windows activation failed). Only when both activations
+(MAS `/Z-Windows /Z-SCID` -- the StaticCID method, because the Auto method
+finds no activation ID for IoT Enterprise on 26300+; success = exit 0 and the
+license status says Licensed afterwards, checked inside the program); Office
+activation (MAS `/Ohook`, run even when the Windows activation failed). Only
+when both activations
 succeeded, and as the program's last action, it creates
 `Downloads\qbit\downloads` and `Downloads\qbit\media`, each with one new
 empty file named with the run's local timestamp (`YYYY-MM-DD_HH-MM-SS`).

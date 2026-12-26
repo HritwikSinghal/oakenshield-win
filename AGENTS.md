@@ -22,9 +22,10 @@ except errors, and writes no log. When editing it, keep this contract
 true:
 
 1. Elevation check; switch the edition to IoT Enterprise when needed.
-2. Activate Windows: MAS `/Z-Windows`. TSforge on purpose: the license
-   stays on the machine's disk, not against its hardware on Microsoft's
-   servers.
+2. Activate Windows: MAS `/Z-Windows /Z-SCID` (the StaticCID method; the
+   Auto method finds no activation ID for IoT Enterprise on 26300+ and
+   exits 0 without activating). TSforge on purpose: the license stays in
+   the machine's disk, not against its hardware on Microsoft's servers.
 3. Windows activation succeeded = the MAS run exited 0 AND a
    license-status query made afterwards says Licensed. The query runs
    inside the program, is parsed in memory, and is never printed.
