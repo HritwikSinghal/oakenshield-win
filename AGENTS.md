@@ -38,14 +38,30 @@ true:
    `Downloads\qbit` is the Ansible role's done marker, so a crash after
    creating it would look "done"; if any step of the creation fails, the
    program takes the folder back out.
-6. Exit non-zero when either activation failed. No qbit dirs then, so
-   the role fails with "exited without creating Downloads\qbit".
+6. Every step is verified and has its own exit code: 0 only when all passed,
+   3-14 for a failed step (the EXIT_ defines in customizations.c). The Ansible
+   role marks the run done on that code and names a failure by it; the same
+   table is mirrored in the role's templates/status.ps1.j2 -- keep the two in
+   sync. No qbit dirs on any failure, so the role fails.
 7. MAS runs offline, never as its online one-liner: Defender detects the
    online form (irm + execute) as TrojanDownloader:Win32/ClickFixMs and
    kills it (VM 503, 2026-12-27). The program works from a Defender-excluded
-   folder under ProgramData, downloads the MAS archive with the inbox
-   curl.exe, extracts it with the inbox tar.exe, runs MAS.cmd with the fixed
-   switches, and removes folder and exclusion afterwards.
+   folder under ProgramData, downloads the MAS archive (the GitHub branch
+   zip; git.activated.win is cgit and does not serve an archive at that path)
+   with the inbox curl.exe, extracts it with the inbox tar.exe, runs the
+   All-In-One MAS_AIO.cmd with the fixed switches, and removes folder and
+   exclusion afterwards.
+8. Every completed stage is marked with one empty file in C:\tmp\custom:
+   start, edition, 1-prepared, 1-downloaded, 1-extracted, 1-run, 1-verified,
+   2-prepared, 2-downloaded, 2-extracted, 2-run, complete. Neutral names
+   only -- nothing in that folder may name the activation or its tools. The
+   set is cleared at the start of each run and kept afterwards for diagnosis.
+9. Debug mode is built into the single exe: the /debug argument logs every
+   step to stdout and lets the children print; it changes nothing else. Use
+   it only for a diagnosis the user asked for. The role's customization_debug
+   variable turns it on and redirects the task output to
+   customization_debug_log; that file holds activation output -- delete it
+   when the diagnosis is done and never quote it in full.
 
 ## Secrets -- these rules override everything else
 
@@ -84,6 +100,40 @@ Verification ends at `make check` plus a clean build. The real runs are
 gates the user performs from the main repo's playbooks; agents never run
 playbooks against real hosts, never start or stop VMs, and never run
 `terraform apply` there.
+
+## Testing
+
+Local gates, before shipping a build:
+
+    make check             # -Wall -Wextra -Werror syntax gate
+    make container-build   # -> build/customizations.exe
+
+The role's PowerShell templates, rendered and parsed (host ansible + the
+pwsh container):
+
+    cp ~/Projects/oakenshields-liar/trashOS/ansible/roles/customization/templates/{status,common}.ps1.j2 /tmp/opencode/render/
+    ansible localhost -i 'localhost,' -c local -m ansible.builtin.template \
+      -a 'src=/tmp/opencode/render/status.ps1.j2 dest=/tmp/opencode/render/status.ps1' \
+      -e 'customization_task=customizations customization_windows_user=TrashGame customization_done_dir=qbit customization_exe=customizations.exe'
+    podman run --rm -v /tmp/opencode/render:/r:Z mcr.microsoft.com/powershell \
+      pwsh -NoProfile -Command "try { [void][scriptblock]::Create((Get-Content -Raw /r/status.ps1)); 'parse ok' } catch { \$_.Exception.Message; exit 1 }"
+
+Read-only guest checks on 503, through qga-ps (never view the Windows run
+logs under C:\ProgramData\trashos -- they hold passwords):
+
+    ssh gondor '/usr/local/sbin/qga-ps 503 --timeout 60' <<'PS'
+    (Get-ScheduledTask -TaskName customizations -ErrorAction SilentlyContinue).State
+    (Get-ScheduledTaskInfo -TaskName customizations).LastTaskResult
+    if (Test-Path C:\tmp\custom) { (Get-ChildItem C:\tmp\custom | Select-Object -ExpandProperty Name) -join ', ' }
+    if (Test-Path C:\tmp\custom\debug.log) { Get-Content -Tail 60 C:\tmp\custom\debug.log }
+    PS
+
+The real runs are the user's gates (agents never run playbooks against real
+hosts, unless the user says so in the session, as on 2026-12-27):
+
+    cd ~/Projects/oakenshields-liar/ansible && ansible-playbook playbooks/windows_postinstall.yml --tags customization
+    cd ~/Projects/oakenshields-liar/ansible && ansible-playbook playbooks/windows_postinstall.yml --tags customization -e "customization_debug=true"
+    cd ~/Projects/oakenshields-liar/omarchy/ansible && ansible-playbook playbooks/windows.yml --tags windows_config
 
 ## Pointers into the main repo
 

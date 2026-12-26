@@ -39,8 +39,9 @@ succeeded, and as the program's last action, it creates
 `Downloads\qbit\downloads` and `Downloads\qbit\media`, each with one new
 empty file named with the run's local timestamp (`YYYY-MM-DD_HH-MM-SS`).
 `Downloads\qbit` is the done marker of the Ansible role that runs the exe, so
-it appears only when everything before it succeeded; the program exits
-non-zero when either activation failed and creates no folders then.
+it appears only when everything before it succeeded; the program exits with a
+step-specific error code when a step fails (the Ansible role names them), and
+creates no folders then.
 TSforge on purpose, not HWID: the license stays in the machine's disk, not
 against its hardware on Microsoft's servers.
 
@@ -48,12 +49,27 @@ MAS runs offline: Defender detects its online one-liner (`irm` + execute) as
 TrojanDownloader:Win32/ClickFixMs and kills it (seen on VM 503, 2026-12-27).
 The program excludes its work folder (`C:\ProgramData\customizations\mas`) in
 Defender, downloads the MAS archive with the inbox `curl.exe`, extracts it
-with the inbox `tar.exe`, runs `MAS.cmd` with the switches above, then
+with the inbox `tar.exe`, runs the All-In-One script
+(`MAS/All-In-One-Version-KL/MAS_AIO.cmd`) with the switches above, then
 removes folder and exclusion.
 
 Verify afterwards: `slmgr /xpr` (Windows) and any Office app. The run takes a
 few minutes. The exe prints nothing to the console except errors, and it writes
 no log, so unattended runners pick up no activation output.
+
+## Debug mode
+
+    customizations /debug
+
+The same exe logs every step to stdout with a timestamp and does not silence
+the children, so the reason a step fails is visible; it changes nothing else.
+The Ansible role turns it on with `-e customization_debug=true`, which also
+redirects the scheduled task's output to `customization_debug_log` (default
+`C:\tmp\custom\debug.log`). Watch that file while the run goes on, and delete
+it afterwards: it holds activation output. Every completed stage is also
+marked with an empty file in `C:\tmp\custom` (`start`, `edition`,
+`1-prepared` ... `1-verified`, `2-*`, `complete`); nothing in that folder
+names the activation.
 
 
 ## Notice

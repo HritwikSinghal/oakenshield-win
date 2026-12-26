@@ -16,17 +16,33 @@
  *   4. only when both activations succeeded, and as the program's very last
  *      action: creates the download folders in the user's Downloads
  *      directory, Downloads\qbit\downloads and Downloads\qbit\media, and one
- *      new empty file in each, named with the run's local timestamp. Last
- *      action on purpose: Downloads\qbit is the done marker of the Ansible
- *      role that runs this program, so it must appear only when everything
- *      before it succeeded.
+ *      new empty file in each, named with the run's local timestamp, then
+ *      verifies all four exist. Last action on purpose: Downloads\qbit is the
+ *      done marker of the Ansible role that runs this program, so it must
+ *      appear only when everything before it succeeded.
+ *   5. marks every completed stage with one empty file in C:\tmp\custom:
+ *      start, edition, 1-prepared, 1-downloaded, 1-extracted, 1-run,
+ *      1-verified, 2-prepared, 2-downloaded, 2-extracted, 2-run, complete.
+ *      Neutral names only -- nothing in that folder may name the activation
+ *      or its tools. A fresh set at the start of each run; kept after it.
+ *
+ * Every step is verified and has its own exit code: 0 only when all passed,
+ * 3-14 for a failed step (the EXIT_ defines below). The Ansible role reads the
+ * code through the scheduled task's result, marks the run done on 0, and
+ * names a failure by the code.
+ *
+ * The debug mode (the /debug argument) adds a timestamped line on stdout for
+ * every step and does not silence the children, so the reason a step fails
+ * becomes visible; it changes nothing else. The Ansible role turns it on
+ * with its customization_debug variable.
  *
  * MAS runs offline, never through its online one-liner: Defender detects the
  * online form (irm ... then execute) as TrojanDownloader:Win32/ClickFixMs and
  * kills it mid-run (seen on VM 503, 2026-12-27). Instead the program puts a
  * work folder under ProgramData, excludes it in Defender, downloads the MAS
  * archive with the inbox curl.exe, extracts it with the inbox tar.exe, runs
- * MAS.cmd with fixed switches, and removes folder and exclusion afterwards.
+ * the MAS All-In-One script with fixed switches, and removes folder and
+ * exclusion afterwards.
  *
  * A launcher, not a reimplementation. The value is fixed arguments that cannot
  * be pasted wrong, an elevation check, and one program instead of a procedure.
@@ -40,6 +56,7 @@
  * Build (on Windows):  cl /O2 customizations.c
  * Run (elevated):
  *   customizations
+ *   customizations /debug    (log every step, children audible)
  * Verify afterwards:  slmgr /xpr
  * Output: nothing on the console except errors. The program writes no log;
  * everything its children print goes nowhere.
@@ -58,18 +75,36 @@
 #define TARGET_EDITION_KEY  "XQQYW-NFFMW-XJPBH-K8732-CKFFD"
 /* MAS runs offline: the online one-liner (irm + ScriptBlock::Create) is
  * detected by Defender as TrojanDownloader:Win32/ClickFixMs and killed
- * (VM 503, 2026-12-27). */
-#define MAS_ARCHIVE_URL_DEFAULT "https://git.activated.win/massgrave/Microsoft-Activation-Scripts/archive/master.zip"
+ * (VM 503, 2026-12-27). The archive is the GitHub branch zip; git.activated.win
+ * is a cgit instance that does not serve this path and answers with an HTML
+ * page, which tar then rejects (503 run, 2026-12-27). */
+#define MAS_ARCHIVE_URL_DEFAULT "https://github.com/massgravel/Microsoft-Activation-Scripts/archive/refs/heads/master.zip"
 #define MAS_ARCHIVE_SUBDIR "Microsoft-Activation-Scripts-master"
-#define MAS_SCRIPT_NAME    "MAS.cmd"
+/* The All-In-One script inside the archive, relative to MAS_ARCHIVE_SUBDIR;
+ * it takes the same switches as the online form. */
+#define MAS_SCRIPT_RELPATH "MAS\\All-In-One-Version-KL\\MAS_AIO.cmd"
 #define MAS_SWITCHES_WINDOWS "/Z-Windows" /* TSforge for Windows */
 #define MAS_SWITCHES_OFFICE  "/Ohook"     /* for Office; runs even after a Windows failure */
 #define MAS_DIR_NAME       "customizations\\mas" /* under ProgramData; excluded in Defender while MAS runs */
 #define MAS_DOWNLOAD_SECONDS 300
 #define LICENSE_WAIT_SECONDS 60
 #define LICENSE_POLL_SECONDS 10
+/* Stage markers, one empty file per completed stage, here. Nothing in this
+ * folder may name the activation or its tools. */
+#define STAGE_DIR          "C:\\tmp\\custom"
 /* SoftwareLicensingProduct.ApplicationID that marks the Windows product. */
 #define WINDOWS_APP_ID      "55c92734-d682-4d71-983e-d6ec3f16059f"
+/* Exit codes, one per failed step: the Ansible role reads them through the
+ * scheduled task's result and names them in its failure message. The same
+ * table lives in the role's status.ps1.j2 -- keep the two in sync. */
+#define EXIT_OK             0
+#define EXIT_USAGE          2 /* a bad argument */
+#define EXIT_NOT_ELEVATED   3
+#define EXIT_EDITION        4
+#define EXIT_WIN_BASE       5 /* +0 prepare or download, +1 extract, +2 missing script, +3 MAS failed */
+#define EXIT_WIN_LICENSE    9 /* MAS exited 0, the license status never said Licensed */
+#define EXIT_OFFICE_BASE    10 /* +0..+3 like the Windows leg */
+#define EXIT_QBIT           14 /* the download folders or their run-marker files */
 #define NOTICE \
     "PROPRIETARY AND CONFIDENTIAL -- property of oak-ltd. Unauthorized copying, " \
     "reverse engineering, decompilation, or analysis of this software, in whole " \
@@ -78,14 +113,39 @@
 #define EDITION_WAIT_SECONDS 300
 #define EDITION_POLL_SECONDS 10
 
+/* Debug mode (/debug): one timestamped line on stdout per step, and the
+ * children are not silenced, so the reason a step fails becomes visible.
+ * Off by default; it changes nothing else about the run. */
+static int g_debug;
+
+static void Logf(const char *fmt, ...)
+{
+    SYSTEMTIME now;
+    va_list ap;
+
+    if (!g_debug)
+        return;
+    GetLocalTime(&now);
+    printf("[%02u:%02u:%02u] ", (unsigned)now.wHour, (unsigned)now.wMinute,
+           (unsigned)now.wSecond);
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    putchar('\n');
+    fflush(stdout);
+}
+
 /* The children print to NUL: an unattended runner (Ansible, a scheduled task)
- * picks up no activation output, and the program writes no log. */
+ * picks up no activation output, and the program writes no log. Debug mode
+ * lets them keep this exe's stdout instead (Logf above). */
 static HANDLE g_child_output = INVALID_HANDLE_VALUE;
 
 static void SilenceChildren(void)
 {
     SECURITY_ATTRIBUTES inherit;
 
+    if (g_debug)
+        return;
     inherit.nLength = sizeof(inherit);
     inherit.lpSecurityDescriptor = NULL;
     inherit.bInheritHandle = TRUE;
@@ -160,6 +220,19 @@ static int CreateQbitDirs(void)
     ok = CreateOneDir(leaf_down) == 0 && CreateOneDir(leaf_media) == 0 &&
          CreateStampFile(leaf_down, stamp) == 0 &&
          CreateStampFile(leaf_media, stamp) == 0;
+    if (ok) {
+        char stamp_down[MAX_PATH + 72];
+        char stamp_media[MAX_PATH + 72];
+
+        /* Verify what the exit code is about to claim: both folders and both
+         * run-marker files exist. */
+        ok = snprintf(stamp_down, sizeof(stamp_down), "%s\\%s", leaf_down, stamp) < (int)sizeof(stamp_down) &&
+             snprintf(stamp_media, sizeof(stamp_media), "%s\\%s", leaf_media, stamp) < (int)sizeof(stamp_media) &&
+             GetFileAttributesA(leaf_down) != INVALID_FILE_ATTRIBUTES &&
+             GetFileAttributesA(leaf_media) != INVALID_FILE_ATTRIBUTES &&
+             GetFileAttributesA(stamp_down) != INVALID_FILE_ATTRIBUTES &&
+             GetFileAttributesA(stamp_media) != INVALID_FILE_ATTRIBUTES;
+    }
     if (!ok) {
         char path[MAX_PATH + 72];
 
@@ -177,10 +250,59 @@ static int CreateQbitDirs(void)
     return 0;
 }
 
-static int Fail(const char *msg)
+/* Print why the run failed and return the step's exit code. The code, not
+ * the text, is what the Ansible role reports: the run's output goes to NUL. */
+static int FailCode(int code, const char *msg)
 {
     fprintf(stderr, "customizations: %s\n", msg);
-    return 1;
+    return code;
+}
+
+/* Stage markers: one empty file per completed stage in STAGE_DIR. Neutral
+ * names only -- nothing in this folder may name the activation or its tools
+ * (the user's rule). Best effort: a marker that cannot be written never
+ * fails the run. */
+static const char *const k_stage_names[] = {
+    "start", "edition",
+    "1-prepared", "1-downloaded", "1-extracted", "1-run", "1-verified",
+    "2-prepared", "2-downloaded", "2-extracted", "2-run",
+    "complete",
+};
+
+static void MarkStage(const char *name)
+{
+    char path[MAX_PATH + 64];
+    HANDLE h;
+
+    if (snprintf(path, sizeof(path), "%s\\%s", STAGE_DIR, name) >= (int)sizeof(path))
+        return;
+    h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE)
+        CloseHandle(h);
+}
+
+/* A stage of one leg, "1-run" and the like. */
+static void MarkLegStage(const char *leg, const char *stage)
+{
+    char name[24];
+
+    if (snprintf(name, sizeof(name), "%s-%s", leg, stage) >= (int)sizeof(name))
+        return;
+    MarkStage(name);
+}
+
+/* Clear the previous run's markers. Only the known names are touched: a
+ * debug run keeps its log in the same folder, held open by the task. */
+static void ClearStageMarkers(void)
+{
+    char path[MAX_PATH + 64];
+    size_t i;
+
+    for (i = 0; i < sizeof(k_stage_names) / sizeof(k_stage_names[0]); i++) {
+        if (snprintf(path, sizeof(path), "%s\\%s", STAGE_DIR, k_stage_names[i]) < (int)sizeof(path))
+            DeleteFileA(path);
+    }
 }
 
 /* The activation writes to the licensing store and slmgr needs admin. */
@@ -249,16 +371,16 @@ static int SwitchEdition(void)
     if (snprintf(cmdline, sizeof(cmdline),
                  "cscript.exe //Nologo \"%s\\System32\\slmgr.vbs\" /ipk %s",
                  windir, TARGET_EDITION_KEY) >= (int)sizeof(cmdline))
-        return Fail("edition key too long");
+        return FailCode(EXIT_EDITION, "edition key too long");
     if (RunToExitCode(cmdline) != 0)
-        return Fail("the edition key was not accepted");
+        return FailCode(EXIT_EDITION, "the edition key was not accepted");
     for (int waited = 0; waited < EDITION_WAIT_SECONDS; waited += EDITION_POLL_SECONDS) {
         Sleep(EDITION_POLL_SECONDS * 1000);
         if (GetEdition(current, sizeof(current)) == 0 &&
             _stricmp(current, TARGET_EDITION) == 0)
             return 0;
     }
-    return Fail("the edition did not become " TARGET_EDITION " within 5 minutes");
+    return FailCode(EXIT_EDITION, "the edition did not become " TARGET_EDITION " within 5 minutes");
 }
 
 /* Remove the archive, the extracted tree, the work folder and the Defender
@@ -281,10 +403,13 @@ static void CleanupMas(const char *masdir, const char *zip)
 
 /* Run one unattended MAS activation, offline: a work folder under ProgramData,
  * excluded in Defender while MAS is in it; the official MAS archive downloaded
- * with the inbox curl.exe and extracted with the inbox tar.exe; MAS.cmd run
- * with fixed switches; folder and exclusion removed again. Returns MAS.cmd's
- * exit code, or -1 when a step never succeeded. */
-static int RunMas(const char *switches)
+ * with the inbox curl.exe and extracted with the inbox tar.exe; the All-In-One
+ * script run with fixed switches; folder and exclusion removed again. `leg`
+ * is the stage-marker prefix, "1" or "2". Returns 0 when the script exited 0,
+ * the script's positive exit code when it failed, -1 when the work folder or
+ * the download failed, -2 when the extraction failed, -3 when the script was
+ * missing afterwards. */
+static int RunMas(const char *switches, const char *leg)
 {
     char programdata[MAX_PATH];
     char masdir[MAX_PATH + 32];
@@ -302,19 +427,23 @@ static int RunMas(const char *switches)
     if (snprintf(zip, sizeof(zip), "%s\\mas.zip", masdir) >= (int)sizeof(zip))
         return -1;
     if (snprintf(script, sizeof(script), "%s\\%s\\%s", masdir, MAS_ARCHIVE_SUBDIR,
-                 MAS_SCRIPT_NAME) >= (int)sizeof(script))
+                 MAS_SCRIPT_RELPATH) >= (int)sizeof(script))
         return -1;
     if (snprintf(cmdline, sizeof(cmdline),
                  "powershell.exe -NoProfile -NonInteractive -Command \""
                  "Add-MpPreference -ExclusionPath '%s' -ErrorAction SilentlyContinue\"",
                  masdir) >= (int)sizeof(cmdline))
         return -1;
-    if (CreateOneDir(masdir) != 0)
+    if (CreateOneDir(masdir) != 0) {
+        Logf("leg %s: the work folder could not be created", leg);
         return -1;
+    }
 
     /* Best effort: a machine without Defender has no Add-MpPreference, and
      * needs no exclusion either. */
     RunToExitCode(cmdline);
+    MarkLegStage(leg, "prepared");
+    Logf("leg %s: work folder up, exclusion set", leg);
 
     if (snprintf(cmdline, sizeof(cmdline),
                  "curl.exe -L --fail --connect-timeout 30 --max-time %d -o \"%s\" %s",
@@ -323,25 +452,39 @@ static int RunMas(const char *switches)
         return -1;
     }
     if (RunToExitCode(cmdline) != 0) {
+        Logf("leg %s: the download failed", leg);
         CleanupMas(masdir, zip);
         return -1;
     }
+    MarkLegStage(leg, "downloaded");
+    Logf("leg %s: archive downloaded", leg);
     if (snprintf(cmdline, sizeof(cmdline),
                  "tar.exe -xf \"%s\" -C \"%s\"", zip, masdir) >= (int)sizeof(cmdline)) {
         CleanupMas(masdir, zip);
-        return -1;
+        return -2;
     }
-    if (RunToExitCode(cmdline) != 0 ||
-        GetFileAttributesA(script) == INVALID_FILE_ATTRIBUTES) {
+    if (RunToExitCode(cmdline) != 0) {
+        Logf("leg %s: the extraction failed", leg);
         CleanupMas(masdir, zip);
-        return -1;
+        return -2;
+    }
+    MarkLegStage(leg, "extracted");
+    Logf("leg %s: archive extracted", leg);
+    if (GetFileAttributesA(script) == INVALID_FILE_ATTRIBUTES) {
+        Logf("leg %s: the script was missing after extraction", leg);
+        CleanupMas(masdir, zip);
+        return -3;
     }
     if (snprintf(cmdline, sizeof(cmdline),
                  "cmd.exe /d /s /c \"\"%s\" %s\"", script, switches) >= (int)sizeof(cmdline)) {
         CleanupMas(masdir, zip);
-        return -1;
+        return -3;
     }
+    Logf("leg %s: running the script", leg);
     code = RunToExitCode(cmdline);
+    if (code == 0)
+        MarkLegStage(leg, "run");
+    Logf("leg %s: the script exited %d", leg, code);
     CleanupMas(masdir, zip);
     return code;
 }
@@ -374,12 +517,41 @@ static int WindowsActivationSucceeded(void)
     int tries = LICENSE_WAIT_SECONDS / LICENSE_POLL_SECONDS;
 
     for (int i = 0; i < tries; i++) {
-        if (LicenseStatusLicensed())
+        int licensed = LicenseStatusLicensed();
+
+        Logf("license check %d/%d: %s", i + 1, tries,
+             licensed ? "Licensed" : "not Licensed");
+        if (licensed)
             return 1;
         if (i + 1 < tries)
             Sleep(LICENSE_POLL_SECONDS * 1000);
     }
     return 0;
+}
+
+/* RunMas's answer, as the exit code the Ansible role reports for that leg:
+ * base+0 the work folder or download, +1 the extraction, +2 the missing
+ * script, +3 the script ran and failed. */
+static int MasLegExit(int r, int base)
+{
+    switch (r) {
+    case 0:  return EXIT_OK;
+    case -1: return base;
+    case -2: return base + 1;
+    case -3: return base + 2;
+    default: return base + 3;
+    }
+}
+
+/* The part of the leg that never ran, for the console (manual runs only). */
+static const char *MasStepText(int r)
+{
+    switch (r) {
+    case -1: return "could not prepare the work folder or download the MAS archive";
+    case -2: return "could not extract the MAS archive";
+    case -3: return "the MAS script was missing after extraction";
+    default: return "";
+    }
 }
 
 int main(int argc, char **argv)
@@ -388,46 +560,69 @@ int main(int argc, char **argv)
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("usage: customizations\n\n%s\n", NOTICE);
+            printf("usage: customizations [/debug]\n\n%s\n", NOTICE);
             return 0;
         }
-        fprintf(stderr, "usage: customizations\n");
-        return 2;
+        if (strcmp(argv[i], "/debug") == 0 || strcmp(argv[i], "--debug") == 0) {
+            g_debug = 1;
+            continue;
+        }
+        fprintf(stderr, "usage: customizations [/debug]\n");
+        return EXIT_USAGE;
     }
     SilenceChildren();
     if (!IsElevated())
-        return Fail("must run as administrator");
+        return FailCode(EXIT_NOT_ELEVATED, "must run as administrator");
+    /* A fresh set of stage markers per run, kept afterwards for diagnosis. */
+    CreateOneDir("C:\\tmp"); /* the parent of STAGE_DIR */
+    if (CreateOneDir(STAGE_DIR) == 0) {
+        ClearStageMarkers();
+        MarkStage("start");
+    }
+    Logf("started, elevated");
     {
         int r = SwitchEdition();
         if (r != 0)
             return r;
     }
+    MarkStage("edition");
+    Logf("edition step done");
     {
-        int wcode = RunMas(MAS_SWITCHES_WINDOWS);
+        int wcode = RunMas(MAS_SWITCHES_WINDOWS, "1");
         int windows_ok = wcode == 0 && WindowsActivationSucceeded();
-        int ocode = RunMas(MAS_SWITCHES_OFFICE);
-        char msg[96];
+        int ocode = RunMas(MAS_SWITCHES_OFFICE, "2"); /* runs even after a Windows failure */
+        char msg[112];
 
-        /* Office runs even when Windows did not make it; the folders below
-         * need both. */
-        if (ocode != 0) {
-            if (ocode == -1)
-                return Fail("the Office activation could not run");
-            snprintf(msg, sizeof(msg), "the Office activation failed (exit code %d)", ocode);
-            return Fail(msg);
+        if (windows_ok)
+            MarkStage("1-verified");
+
+        /* Report the first failed step in program order; its exit code names
+         * it for the Ansible role. */
+        if (wcode < 0) {
+            snprintf(msg, sizeof(msg), "the Windows activation %s", MasStepText(wcode));
+            return FailCode(MasLegExit(wcode, EXIT_WIN_BASE), msg);
         }
-        if (!windows_ok) {
-            if (wcode == -1)
-                return Fail("the Windows activation could not run");
-            if (wcode == 0)
-                return Fail("the Windows activation finished but the license status is not Licensed");
-            snprintf(msg, sizeof(msg), "the Windows activation failed (exit code %d)", wcode);
-            return Fail(msg);
+        if (wcode > 0) {
+            snprintf(msg, sizeof(msg), "the Windows activation failed (MAS exit code %d)", wcode);
+            return FailCode(MasLegExit(wcode, EXIT_WIN_BASE), msg);
+        }
+        if (!windows_ok)
+            return FailCode(EXIT_WIN_LICENSE,
+                            "the Windows activation finished but the license status is not Licensed");
+        if (ocode < 0) {
+            snprintf(msg, sizeof(msg), "the Office activation %s", MasStepText(ocode));
+            return FailCode(MasLegExit(ocode, EXIT_OFFICE_BASE), msg);
+        }
+        if (ocode > 0) {
+            snprintf(msg, sizeof(msg), "the Office activation failed (MAS exit code %d)", ocode);
+            return FailCode(MasLegExit(ocode, EXIT_OFFICE_BASE), msg);
         }
     }
-    /* The program's last action: the qbit folders are the role's done marker,
-     * so they appear only when both activations succeeded. */
+    /* The program's last action: the qbit folders are the role's durable skip
+     * marker, so they appear only when both activations succeeded. */
     if (CreateQbitDirs() != 0)
-        return Fail("could not create the download folders");
-    return 0;
+        return FailCode(EXIT_QBIT, "could not create the download folders or their run-marker files");
+    MarkStage("complete");
+    Logf("complete: folders and run-marker files verified");
+    return EXIT_OK;
 }
