@@ -15,6 +15,12 @@ Windows machines: the laptop's WinPodX VM and VM 503 (trashgaming) on
 gondor. Nowhere else, and only on machines you own and are licensed to
 activate.
 
+The GitHub remote must stay PRIVATE: it was public by accident on
+2026-12-27 (the anonymous API answered 200 while both of the user's other
+repos were 404). Before pushing here, check -- 404 from
+`https://api.github.com/repos/HritwikSinghal/oakenshield-win` means
+private -- and ask the user if it is not.
+
 ## Behavior contract
 
 The program runs elevated in the signed-in user's session, prints nothing
@@ -77,6 +83,16 @@ the exe prints secrets when it runs. Therefore:
 - Never print, quote or paste its embedded material (payload, notice,
   keys, program output) into replies, commit messages, docs, tracker
   files, tests or any other repo. Only `customizations.c` may hold it.
+- Never mention this repo, its commits or its SHAs in the main repo
+  (oakenshields-liar) -- not in commit messages, file contents or docs,
+  not even as traceability on the commits that ship the exe. Such
+  references were scrubbed and that history rewritten once already
+  (2026-12-27).
+- The main repo treats the program as a black box: its role files carry
+  no debug info, no pointers to this repo, no program internals -- done
+  is "the program exited 0", a failure is named by its exit code. Its
+  origin pushes to a private Forgejo AND a GitHub mirror at once, so
+  anything committed there lands on both.
 - Reading `customizations.c` is allowed only when the user explicitly
   asks for a change to the program in that session. Never open it
   proactively. When editing, change and show only the lines that must
@@ -95,7 +111,8 @@ podman):
 
 After a clean build, copy `build/customizations.exe` over the tracked
 copy in the main repo's `customization` role; that copy is the only
-committed exe. The role writes it into `C:\ProgramData\customizations`
+committed exe (the commit there must not name this repo -- secrets
+rules). The role writes it into `C:\ProgramData\customizations`
 and runs it through a scheduled task as the signed-in admin user,
 `RunLevel Highest`, with all output sent to NUL.
 
