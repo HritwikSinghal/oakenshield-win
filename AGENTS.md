@@ -50,8 +50,10 @@ true:
 6. Every step is verified and has its own exit code: 0 only when all passed,
    3-14 for a failed step (the EXIT_ defines in customizations.c). The Ansible
    role marks the run done on that code and names a failure by it; the same
-   table is mirrored in the role's templates/status.ps1.j2 -- keep the two in
-   sync. No qbit dirs on any failure, so the role fails.
+   codes are mirrored in the role's templates/status.ps1.j2, in deliberately
+   neutral wording (leg 1 / leg 2 / the script -- no activation or tool
+   names in that repo). Keep the codes in sync. No qbit dirs on any failure,
+   so the role fails.
 7. MAS runs offline, never as its online one-liner: Defender detects the
    online form (irm + execute) as TrojanDownloader:Win32/ClickFixMs and
    kills it (VM 503, 2026-12-27). The program works from a Defender-excluded
